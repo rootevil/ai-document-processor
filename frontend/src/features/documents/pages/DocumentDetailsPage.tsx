@@ -215,6 +215,16 @@ export function DocumentDetailsPage() {
     null,
   );
 
+  // The PDF page is shared by the viewer and the attempt-specific review
+  // workspace. Evidence navigation therefore updates one source of truth.
+  const [selectedPdfPage, setSelectedPdfPage] = useState(1);
+  const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    setSelectedPdfPage(1);
+    setPdfPageCount(null);
+  }, [activeDocumentId]);
+
   const attempts = processingHistoryQuery.data?.attempts ?? [];
 
   // A newly completed processing request should become the selected attempt.
@@ -282,6 +292,30 @@ export function DocumentDetailsPage() {
       : null;
 
   const hasProcessingAttempts = attempts.length > 0;
+
+  const isPdfDocument =
+    documentQuery.data?.content_type
+      .split(";")[0]
+      .trim()
+      .toLowerCase() === "application/pdf";
+
+  /**
+   * Reject malformed or out-of-range evidence locations.
+   *
+   * If the PDF has not finished loading, allow a positive integer target;
+   * DocumentPdfViewer clamps it after discovering the actual page count.
+   */
+  function handleNavigateToPage(page: number) {
+    if (!isPdfDocument || !Number.isSafeInteger(page) || page < 1) {
+      return;
+    }
+
+    if (pdfPageCount !== null && page > pdfPageCount) {
+      return;
+    }
+
+    setSelectedPdfPage(page);
+  }
 
   if (!documentId) {
     return (
@@ -445,6 +479,9 @@ export function DocumentDetailsPage() {
       <DocumentPdfViewer
         documentId={activeDocumentId}
         contentType={document.content_type}
+        pageNumber={selectedPdfPage}
+        onPageChange={handleNavigateToPage}
+        onPageCountChange={setPdfPageCount}
       />
 
       {/* Processing controls and selected-attempt extraction result. */}
@@ -654,6 +691,9 @@ export function DocumentDetailsPage() {
           documentId={activeDocumentId}
           attemptId={reviewAttempt.attempt_id}
           attemptNumber={reviewAttempt.attempt_number}
+          onNavigateToPage={
+            isPdfDocument ? handleNavigateToPage : undefined
+          }
         />
       )}
 

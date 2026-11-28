@@ -16,30 +16,68 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
 interface DocumentPdfViewerProps {
   documentId: string;
   contentType: string;
+
+  // When supplied, page selection is controlled by the parent workspace.
+  // This allows evidence references to navigate the same PDF viewer.
+  pageNumber?: number;
+  onPageChange?: (pageNumber: number) => void;
+  onPageCountChange?: (pageCount: number | null) => void;
 }
 
 export function DocumentPdfViewer({
   documentId,
   contentType,
+  pageNumber,
+  onPageChange,
+  onPageCountChange,
 }: DocumentPdfViewerProps) {
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
   const [isDownloading, setIsDownloading] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
-  const [pageNumber, setPageNumber] = useState(1);
+
+  // Keep internal navigation for standalone uses of this component.
+  // DocumentDetailsPage supplies pageNumber and onPageChange for shared
+  // navigation with the review workspace.
+  const [internalPageNumber, setInternalPageNumber] = useState(1);
+
+  const currentPageNumber = pageNumber ?? internalPageNumber;
+
   const [numPages, setNumPages] = useState<number | null>(null);
   const [retryKey, setRetryKey] = useState(0);
 
   const isPdf =
     contentType.split(";")[0].trim().toLowerCase() === "application/pdf";
 
+  function navigateToPage(requestedPage: number) {
+    if (!Number.isSafeInteger(requestedPage) || requestedPage < 1) {
+      return;
+    }
+
+    const boundedPage =
+      numPages === null
+        ? requestedPage
+        : Math.min(requestedPage, numPages);
+
+    if (onPageChange) {
+      onPageChange(boundedPage);
+    } else {
+      setInternalPageNumber(boundedPage);
+    }
+  }
+
   useEffect(() => {
+    // A new document always starts at page one.
+    setInternalPageNumber(1);
+    setNumPages(null);
+    onPageCountChange?.(null);
+    onPageChange?.(1);
+
     if (!documentId || !isPdf) {
       setPdfUrl(null);
       setIsDownloading(false);
       setDownloadError(null);
       setRenderError(null);
-      setNumPages(null);
       return;
     }
 
@@ -50,8 +88,6 @@ export function DocumentPdfViewer({
     setIsDownloading(true);
     setDownloadError(null);
     setRenderError(null);
-    setNumPages(null);
-    setPageNumber(1);
 
     async function loadPdf() {
       try {
@@ -187,10 +223,8 @@ export function DocumentPdfViewer({
           <div className="flex flex-wrap items-center justify-center gap-4 rounded-t-lg border border-slate-200 bg-slate-50 p-3">
             <button
               type="button"
-              disabled={pageNumber <= 1}
-              onClick={() =>
-                setPageNumber((page) => Math.max(1, page - 1))
-              }
+              disabled={currentPageNumber <= 1}
+              onClick={() => navigateToPage(currentPageNumber - 1)}
               className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
               Previous page
@@ -201,20 +235,16 @@ export function DocumentPdfViewer({
                 aria-live="polite"
                 className="text-sm font-medium text-slate-700"
               >
-                Page {pageNumber} of {numPages}
+                Page {currentPageNumber} of {numPages}
               </span>
             )}
 
             <button
               type="button"
-              disabled={numPages === null || pageNumber >= numPages}
-              onClick={() =>
-                setPageNumber((page) =>
-                  numPages === null
-                    ? page
-                    : Math.min(numPages, page + 1),
-                )
+              disabled={
+                numPages === null || currentPageNumber >= numPages
               }
+              onClick={() => navigateToPage(currentPageNumber + 1)}
               className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
               Next page
@@ -226,7 +256,16 @@ export function DocumentPdfViewer({
               file={pdfUrl}
               onLoadSuccess={({ numPages: totalPages }) => {
                 setNumPages(totalPages);
-                setPageNumber(1);
+                onPageCountChange?.(totalPages);
+
+                // Evidence can be selected before PDF loading finishes.
+                // Clamp an invalid target once the actual page count is known.
+                if (currentPageNumber > totalPages) {
+                  navigateToPage(totalPages);
+                } else if (currentPageNumber < 1) {
+                  navigateToPage(1);
+                }
+
                 setRenderError(null);
               }}
               onLoadError={(error) => {
@@ -245,7 +284,7 @@ export function DocumentPdfViewer({
             >
               <div className="mx-auto w-fit bg-white shadow-sm">
                 <Page
-                  pageNumber={pageNumber}
+                  pageNumber={currentPageNumber}
                   width={720}
                   renderTextLayer
                   renderAnnotationLayer

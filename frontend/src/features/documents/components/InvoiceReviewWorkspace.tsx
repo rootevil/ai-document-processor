@@ -56,10 +56,52 @@ function formatDate(value: string): string {
       }).format(date);
 }
 
-function FieldEvidence({ field }: { field: Record<string, unknown> }) {
+function isValidPageNumber(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value > 0
+  );
+}
+
+/**
+ * Render a page reference as a navigation control when a PDF viewer
+ * callback is available. Otherwise preserve it as readable text.
+ */
+function PageReference({
+  pageNumber,
+  onNavigateToPage,
+}: {
+  pageNumber: number;
+  onNavigateToPage?: (pageNumber: number) => void;
+}) {
+  if (onNavigateToPage) {
+    return (
+      <button
+        type="button"
+        onClick={() => onNavigateToPage(pageNumber)}
+        className="font-medium text-blue-700 underline decoration-blue-300 underline-offset-2 hover:text-blue-900"
+        aria-label={`Go to PDF page ${pageNumber}`}
+      >
+        Page {pageNumber}
+      </button>
+    );
+  }
+
+  return <span>Page {pageNumber}</span>;
+}
+
+function FieldEvidence({
+  field,
+  onNavigateToPage,
+}: {
+  field: Record<string, unknown>;
+  onNavigateToPage?: (pageNumber: number) => void;
+}) {
   const evidence = Array.isArray(field.evidence)
     ? field.evidence.filter(isRecord)
     : [];
+
   const references = Array.isArray(field.references)
     ? field.references.filter(isRecord)
     : [];
@@ -72,21 +114,21 @@ function FieldEvidence({ field }: { field: Record<string, unknown> }) {
     <div className="mt-3 space-y-2 text-xs text-slate-600">
       {evidence.map((item, index) => {
         const reference = isRecord(item.reference) ? item.reference : null;
-        const location = reference
-          ? [
-              typeof reference.page_number === "number"
-                ? `Page ${reference.page_number}`
-                : null,
-              typeof reference.sheet_name === "string"
-                ? reference.sheet_name
-                : null,
-              typeof reference.cell_reference === "string"
-                ? reference.cell_reference
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")
-          : "";
+
+        const pageNumber =
+          reference && isValidPageNumber(reference.page_number)
+            ? reference.page_number
+            : null;
+
+        const sheetName =
+          reference && typeof reference.sheet_name === "string"
+            ? reference.sheet_name
+            : null;
+
+        const cellReference =
+          reference && typeof reference.cell_reference === "string"
+            ? reference.cell_reference
+            : null;
 
         return (
           <blockquote
@@ -96,25 +138,55 @@ function FieldEvidence({ field }: { field: Record<string, unknown> }) {
             {typeof item.text === "string" && (
               <p className="whitespace-pre-wrap">“{item.text}”</p>
             )}
-            {location && <cite className="mt-1 block not-italic">{location}</cite>}
+
+            {(pageNumber !== null || sheetName || cellReference) && (
+              <cite className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 not-italic">
+                {pageNumber !== null && (
+                  <PageReference
+                    pageNumber={pageNumber}
+                    onNavigateToPage={onNavigateToPage}
+                  />
+                )}
+                {sheetName && <span>{sheetName}</span>}
+                {cellReference && <span>{cellReference}</span>}
+              </cite>
+            )}
           </blockquote>
         );
       })}
+
       {references.length > 0 && evidence.length === 0 && (
-        <p>
-          References: {references
-            .map((reference) => {
-              if (typeof reference.page_number === "number") {
-                return `Page ${reference.page_number}`;
-              }
-              if (typeof reference.cell_reference === "string") {
-                return reference.cell_reference;
-              }
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span>References:</span>
+          {references.map((reference, index) => {
+            const pageNumber = isValidPageNumber(reference.page_number)
+              ? reference.page_number
+              : null;
+
+            const cellReference =
+              typeof reference.cell_reference === "string"
+                ? reference.cell_reference
+                : null;
+
+            if (pageNumber === null && !cellReference) {
               return null;
-            })
-            .filter(Boolean)
-            .join(", ")}
-        </p>
+            }
+
+            return (
+              <span key={`${index}-${pageNumber ?? cellReference}`}>
+                {index > 0 && <span className="mr-2">·</span>}
+                {pageNumber !== null ? (
+                  <PageReference
+                    pageNumber={pageNumber}
+                    onNavigateToPage={onNavigateToPage}
+                  />
+                ) : (
+                  cellReference
+                )}
+              </span>
+            );
+          })}
+        </div>
       )}
     </div>
   );
@@ -126,11 +198,13 @@ function ReviewField({
   field,
   isPending,
   onSubmit,
+  onNavigateToPage,
 }: {
   fieldName: InvoiceFieldName;
   label: string;
   field: Record<string, unknown>;
   isPending: boolean;
+  onNavigateToPage?: (pageNumber: number) => void;
   onSubmit: (request: {
     field_name: InvoiceFieldName;
     decision: ReviewDecision;
@@ -195,7 +269,7 @@ function ReviewField({
           <span>Normalization: {normalizationStatus}</span>
         )}
       </div>
-      <FieldEvidence field={field} />
+      <FieldEvidence field={field} onNavigateToPage={onNavigateToPage} />
 
       {editing ? (
         <form className="mt-4 flex flex-wrap items-end gap-2" onSubmit={submitCorrection}>
@@ -266,10 +340,12 @@ export function InvoiceReviewWorkspace({
   documentId,
   attemptId,
   attemptNumber,
+  onNavigateToPage,
 }: {
   documentId: string;
   attemptId: string;
   attemptNumber: number;
+  onNavigateToPage?: (pageNumber: number) => void;
 }) {
   const extractionQuery = useReviewAwareExtraction(documentId, attemptId);
   const historyQuery = useInvoiceFieldReviewHistory(documentId, attemptId);
@@ -334,6 +410,7 @@ export function InvoiceReviewWorkspace({
                 field={field as Record<string, unknown>}
                 isPending={reviewMutation.isPending}
                 onSubmit={submitReview}
+                onNavigateToPage={onNavigateToPage}
               />
             );
           })}

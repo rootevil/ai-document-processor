@@ -124,6 +124,28 @@ describe("DocumentPdfViewer", () => {
     expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
   });
 
+  it("uses a page selected by its parent workspace", async () => {
+    const onPageChange = vi.fn();
+
+    render(
+      <DocumentPdfViewer
+        documentId="document-123"
+        contentType="application/pdf"
+        pageNumber={2}
+        onPageChange={onPageChange}
+      />,
+    );
+
+    expect(await screen.findByTestId("pdf-page-2")).toBeInTheDocument();
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Previous page" }),
+    );
+
+    expect(onPageChange).toHaveBeenCalledWith(1);
+  });
+
   it("disables navigation at page boundaries", async () => {
     render(
       <DocumentPdfViewer
