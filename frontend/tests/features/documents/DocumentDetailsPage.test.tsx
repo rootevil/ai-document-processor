@@ -17,20 +17,22 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-import { ApiError } from "../../../src/lib/api/apiErrors";
 import {
   getDocument,
   processDocument,
-  getProcessingResult,
   getProcessingHistory,
 } from "../../../src/lib/api/documentsApi";
+
 import {
+  getOriginalAttemptExtraction,
   getInvoiceFieldReviewHistory,
   getReviewAwareExtraction,
   submitInvoiceFieldReview,
 } from "../../../src/lib/api/reviewApi";
 
-const mockedGetProcessingResult = vi.mocked(getProcessingResult);
+const mockedGetOriginalAttemptExtraction = vi.mocked(
+  getOriginalAttemptExtraction,
+);
 const mockedGetProcessingHistory = vi.mocked(getProcessingHistory);
 const mockedGetReviewAwareExtraction = vi.mocked(getReviewAwareExtraction);
 const mockedGetInvoiceFieldReviewHistory = vi.mocked(
@@ -48,12 +50,14 @@ import type {
 // Mock API calls so the tests do not require a running backend.
 vi.mock("../../../src/lib/api/documentsApi", () => ({
   getDocument: vi.fn(),
+  downloadDocument: vi.fn(() => new Promise(() => {})),
   processDocument: vi.fn(),
   getProcessingResult: vi.fn(),
   getProcessingHistory: vi.fn(),
 }));
 
 vi.mock("../../../src/lib/api/reviewApi", () => ({
+  getOriginalAttemptExtraction: vi.fn(),
   getInvoiceFieldReviewHistory: vi.fn(),
   getReviewAwareExtraction: vi.fn(),
   submitInvoiceFieldReview: vi.fn(),
@@ -96,7 +100,8 @@ const reviewAwareFixture = {
         value: fieldName === "invoice_number" ? "INV-OLD" : null,
         original_value: fieldName === "invoice_number" ? "INV-OLD" : null,
         effective_value: fieldName === "invoice_number" ? "INV-OLD" : null,
-        normalization_status: fieldName === "invoice_number" ? "normalized" : "missing",
+        normalization_status:
+          fieldName === "invoice_number" ? "normalized" : "missing",
         source: fieldName === "invoice_number" ? "rule_based" : null,
         evidence:
           fieldName === "invoice_number"
@@ -193,6 +198,33 @@ const processingFixture: ProcessDocumentResponse = {
   },
 };
 
+// Represents the immutable extraction snapshot saved for one attempt.
+function makeOriginalAttemptExtraction(
+  attemptId: string,
+  extractedData: Record<string, unknown> = processingFixture.extraction,
+) {
+  return {
+    attempt_id: attemptId,
+    extracted_data: extractedData,
+    created_at: "2026-11-27T10:00:04Z",
+  };
+}
+
+// A minimal original extraction snapshot for the existing review fixture.
+const reviewAttemptExtractionFixture = {
+  invoice_extraction: {
+    document_type: "invoice",
+    fields: {
+      invoice_number: {
+        value: "INV-OLD",
+        normalization_status: "normalized",
+        source: "rule_based",
+        references: [{ type: "page", page_number: 1 }],
+      },
+    },
+  },
+};
+
 // Match the complete paragraph text rather than depending on how
 // React splits adjacent text and numeric children into DOM nodes.
 function findAttemptNumber(attemptNumber: number) {
@@ -237,8 +269,9 @@ beforeEach(() => {
   vi.clearAllMocks();
 
   // A newly uploaded document has no saved extraction yet.
-  mockedGetProcessingResult.mockRejectedValue(
-    new ApiError("No processing result found", 404),
+  // No extraction snapshot exists unless a test explicitly provides one.
+  mockedGetOriginalAttemptExtraction.mockRejectedValue(
+    new Error("No extraction snapshot found"),
   );
 
   // Its processing history is initially empty.
@@ -285,7 +318,6 @@ describe("Document details page", () => {
       "document-123",
       expect.any(AbortSignal),
     );
-
   });
 
   it("displays an API error when the document cannot be loaded", async () => {
@@ -303,6 +335,34 @@ describe("Document details page", () => {
   });
 
   it("processes a document and displays the extraction result", async () => {
+    mockedGetProcessingHistory
+      .mockResolvedValueOnce({
+        document_id: "document-123",
+        original_filename: "invoice.pdf",
+        total_attempts: 0,
+        attempts: [],
+      })
+      .mockResolvedValue({
+        document_id: "document-123",
+        original_filename: "invoice.pdf",
+        total_attempts: 1,
+        attempts: [
+          {
+            attempt_id: "attempt-123",
+            document_id: "document-123",
+            attempt_number: 1,
+            status: "completed",
+            error_code: null,
+            error_message: null,
+            started_at: "2026-11-27T10:00:00Z",
+            completed_at: "2026-11-27T10:00:04Z",
+          },
+        ],
+      });
+
+    mockedGetOriginalAttemptExtraction.mockResolvedValue(
+      makeOriginalAttemptExtraction("attempt-123"),
+    );
     mockedGetDocument.mockResolvedValue(documentFixture);
     mockedProcessDocument.mockResolvedValue(processingFixture);
 
@@ -335,7 +395,17 @@ describe("Document details page", () => {
 
     expect(screen.getByText("INV-1001")).toBeInTheDocument();
     expect(screen.getByText("$1150")).toBeInTheDocument();
-    expect(screen.getByText("completed")).toBeInTheDocument();
+    expect(screen.getAllByText("completed").length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: /Attempt #1/ })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    expect(
+      screen.queryByText(
+        "This attempt did not produce a successful extraction.",
+      ),
+    ).not.toBeInTheDocument();
   });
 
   it("displays processing history, including unsuccessful attempts", async () => {
@@ -381,11 +451,11 @@ describe("Document details page", () => {
     expect(screen.getByText("Total attempts: 2")).toBeInTheDocument();
     expect(await findAttemptNumber(2)).toBeInTheDocument();
     expect(await findAttemptNumber(1)).toBeInTheDocument();
-    expect(screen.getByText("failed")).toBeInTheDocument();
-    expect(screen.getByText("completed")).toBeInTheDocument();
+    expect(screen.getAllByText("failed").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("completed").length).toBeGreaterThan(0);
     expect(
-      screen.getByText("The document could not be extracted."),
-    ).toBeInTheDocument();
+      screen.getAllByText("The document could not be extracted.").length,
+    ).toBeGreaterThan(0);
     expect(screen.getByText("attempt-002")).toBeInTheDocument();
     expect(screen.getByText("attempt-001")).toBeInTheDocument();
 
@@ -422,6 +492,35 @@ describe("Document details page", () => {
       }),
     );
 
+    mockedGetProcessingHistory
+      .mockResolvedValueOnce({
+        document_id: "document-123",
+        original_filename: "invoice.pdf",
+        total_attempts: 0,
+        attempts: [],
+      })
+      .mockResolvedValue({
+        document_id: "document-123",
+        original_filename: "invoice.pdf",
+        total_attempts: 1,
+        attempts: [
+          {
+            attempt_id: "attempt-123",
+            document_id: "document-123",
+            attempt_number: 1,
+            status: "completed",
+            error_code: null,
+            error_message: null,
+            started_at: "2026-11-27T10:00:00Z",
+            completed_at: "2026-11-27T10:00:04Z",
+          },
+        ],
+      });
+
+    mockedGetOriginalAttemptExtraction.mockResolvedValue(
+      makeOriginalAttemptExtraction("attempt-123"),
+    );
+
     renderDetailsPage();
 
     await screen.findByRole("heading", { name: "invoice.pdf" });
@@ -437,9 +536,7 @@ describe("Document details page", () => {
 
     expect(processingButton).toBeDisabled();
 
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Document processing is underway.",
-    );
+    expect(screen.getByText("Document processing is underway.")).toBeInTheDocument();
 
     // Resolve the request so the test does not leave a pending mutation.
     resolveProcessing(processingFixture);
@@ -447,7 +544,7 @@ describe("Document details page", () => {
     expect(await findAttemptNumber(1)).toBeInTheDocument();
   });
 
-  it("displays a processing error and allows the user to retry", async () => {
+  it("allows reviewing an older successful attempt when the newest attempt failed", async () => {
     mockedGetDocument.mockResolvedValue(documentFixture);
 
     mockedProcessDocument
@@ -457,6 +554,40 @@ describe("Document details page", () => {
         attempt_id: "attempt-124",
         attempt_number: 2,
       });
+    mockedGetProcessingHistory
+      .mockResolvedValueOnce({
+        document_id: "document-123",
+        original_filename: "invoice.pdf",
+        total_attempts: 0,
+        attempts: [],
+      })
+      .mockResolvedValueOnce({
+        document_id: "document-123",
+        original_filename: "invoice.pdf",
+        total_attempts: 0,
+        attempts: [],
+      })
+      .mockResolvedValue({
+        document_id: "document-123",
+        original_filename: "invoice.pdf",
+        total_attempts: 1,
+        attempts: [
+          {
+            attempt_id: "attempt-124",
+            document_id: "document-123",
+            attempt_number: 2,
+            status: "completed",
+            error_code: null,
+            error_message: null,
+            started_at: "2026-11-27T10:05:00Z",
+            completed_at: "2026-11-27T10:05:04Z",
+          },
+        ],
+      });
+
+    mockedGetOriginalAttemptExtraction.mockResolvedValue(
+      makeOriginalAttemptExtraction("attempt-124"),
+    );
 
     renderDetailsPage();
 
@@ -516,9 +647,7 @@ describe("Document details page", () => {
       await screen.findByText("No processing attempts have been recorded."),
     ).toBeInTheDocument();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: "Process document" }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Process document" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Extraction failed",
@@ -530,12 +659,12 @@ describe("Document details page", () => {
     });
 
     expect(await findAttemptNumber(1)).toBeInTheDocument();
-    expect(screen.getByText("failed")).toBeInTheDocument();
+    expect(screen.getAllByText("failed")).toHaveLength(2);
     expect(screen.getByText("attempt-failed-001")).toBeInTheDocument();
     expect(screen.getByText("Total attempts: 1")).toBeInTheDocument();
   });
 
-  it("reviews fields on the latest successful attempt and preserves original values", async () => {
+  it("allows reviewing an older successful attempt when the newest attempt failed", async () => {
     mockedGetDocument.mockResolvedValue(documentFixture);
     mockedGetProcessingHistory.mockResolvedValue({
       document_id: "document-123",
@@ -565,17 +694,39 @@ describe("Document details page", () => {
       ],
     });
 
+    mockedGetOriginalAttemptExtraction.mockResolvedValue(
+      makeOriginalAttemptExtraction(
+        "attempt-001",
+        reviewAttemptExtractionFixture,
+      ),
+    );
+
     renderDetailsPage();
+
+    // The newest attempt failed, so it is selected by default.
+    expect(
+      await screen.findByRole("button", { name: /Attempt #2/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    expect(
+      screen.queryByRole("heading", { name: "Invoice field review" }),
+    ).not.toBeInTheDocument();
+
+    // The reviewer explicitly selects the older successful attempt.
+    fireEvent.click(screen.getByRole("button", { name: /Attempt #1/ }));
 
     expect(
       await screen.findByRole("heading", { name: "Invoice field review" }),
     ).toBeInTheDocument();
+
     expect(mockedGetReviewAwareExtraction).toHaveBeenCalledWith(
       "document-123",
       "attempt-001",
       expect.any(AbortSignal),
     );
-    expect(await screen.findByText("“Invoice No. INV-OLD”")).toBeInTheDocument();
+    expect(
+      await screen.findByText("“Invoice No. INV-OLD”"),
+    ).toBeInTheDocument();
     expect(screen.getByText("Page 1")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Approve Vendor" }));
@@ -592,13 +743,13 @@ describe("Document details page", () => {
       screen.getByRole("button", { name: "Correct Invoice number" }),
     );
     fireEvent.change(
-      screen.getByRole("textbox", { name: "Corrected value for Invoice number" }),
+      screen.getByRole("textbox", {
+        name: "Corrected value for Invoice number",
+      }),
       { target: { value: "INV-2026-001" } },
     );
-    const invoiceNumberField = reviewAwareFixture.fields.invoice_number as Record<
-      string,
-      unknown
-    >;
+    const invoiceNumberField = reviewAwareFixture.fields
+      .invoice_number as Record<string, unknown>;
     mockedGetReviewAwareExtraction.mockResolvedValue({
       ...reviewAwareFixture,
       fields: {
@@ -624,7 +775,9 @@ describe("Document details page", () => {
       );
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Reject Invoice date" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reject Invoice date" }),
+    );
     await waitFor(() => {
       expect(mockedSubmitInvoiceFieldReview).toHaveBeenNthCalledWith(
         3,

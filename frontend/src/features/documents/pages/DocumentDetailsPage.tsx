@@ -1,11 +1,14 @@
-import { useProcessingResult } from "../hooks/useProcessingResult";
-import { useProcessingHistory } from "../hooks/useProcessingHistory";
+
+import { useEffect, useState } from "react";
 import { ArrowLeft, FileText, LoaderCircle, Play } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 
 import { useDocument } from "../hooks/useDocument";
 import { useProcessDocument } from "../hooks/useProcessDocument";
+import { useProcessingHistory } from "../hooks/useProcessingHistory";
+import { useOriginalAttemptExtraction } from "../hooks/useOriginalAttemptExtraction";
 import { InvoiceReviewWorkspace } from "../components/InvoiceReviewWorkspace";
+import { DocumentPdfViewer } from "../components/DocumentPdfViewer";
 
 // Keep formatting consistent with the document workspace.
 function formatFileSize(bytes: number): string {
@@ -52,6 +55,12 @@ function getStatusClasses(status: string): string {
     default:
       return "bg-amber-100 text-amber-700";
   }
+}
+
+function isSuccessfulAttempt(status: string): boolean {
+  const normalizedStatus = status.toLowerCase();
+
+  return normalizedStatus === "completed" || normalizedStatus === "processed";
 }
 
 /**
@@ -198,8 +207,81 @@ export function DocumentDetailsPage() {
 
   const documentQuery = useDocument(activeDocumentId);
   const processingMutation = useProcessDocument(activeDocumentId);
-  const processingResultQuery = useProcessingResult(activeDocumentId);
   const processingHistoryQuery = useProcessingHistory(activeDocumentId);
+
+  // The selected ID is kept separately from the history response so a reviewer
+  // can move between attempts without changing the underlying history.
+  const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(
+    null,
+  );
+
+  const attempts = processingHistoryQuery.data?.attempts ?? [];
+
+  // A newly completed processing request should become the selected attempt.
+  useEffect(() => {
+    const newAttemptId = processingMutation.data?.attempt_id;
+
+    if (newAttemptId) {
+      setSelectedAttemptId(newAttemptId);
+    }
+  }, [processingMutation.data?.attempt_id]);
+
+  // If the selected attempt disappears from the refreshed history, reset the
+  // selection. Do not reset while a newly created attempt is still being added
+  // to the history response.
+  useEffect(() => {
+    if (!selectedAttemptId) {
+      return;
+    }
+
+    const selectedAttemptExists = attempts.some(
+      (attempt) => attempt.attempt_id === selectedAttemptId,
+    );
+
+    const isNewMutationAttempt =
+      processingMutation.data?.attempt_id === selectedAttemptId;
+
+    if (
+      attempts.length > 0 &&
+      !selectedAttemptExists &&
+      !isNewMutationAttempt
+    ) {
+      setSelectedAttemptId(null);
+    }
+  }, [attempts, selectedAttemptId, processingMutation.data?.attempt_id]);
+
+  // The backend returns history newest first. With no explicit selection,
+  // the first attempt is the default. An explicit selection is never silently
+  // replaced by another successful attempt.
+  const selectedAttempt = selectedAttemptId
+    ? (attempts.find(
+        (attempt) => attempt.attempt_id === selectedAttemptId,
+      ) ?? null)
+    : (attempts[0] ?? null);
+
+  // Every extraction request is scoped to the selected attempt.
+  const originalAttemptExtractionQuery = useOriginalAttemptExtraction(
+    activeDocumentId,
+    selectedAttempt?.attempt_id ?? "",
+  );
+
+  // Guard against ever displaying data belonging to a different attempt.
+  const extractionResponse = originalAttemptExtractionQuery.data;
+  const extraction =
+    selectedAttempt &&
+    extractionResponse?.attempt_id === selectedAttempt.attempt_id
+      ? extractionResponse.extracted_data
+      : null;
+
+  const selectedAttemptIsSuccessful =
+    selectedAttempt !== null && isSuccessfulAttempt(selectedAttempt.status);
+
+  const reviewAttempt =
+    selectedAttemptIsSuccessful && extraction !== null
+      ? selectedAttempt
+      : null;
+
+  const hasProcessingAttempts = attempts.length > 0;
 
   if (!documentId) {
     return (
@@ -259,36 +341,6 @@ export function DocumentDetailsPage() {
   }
 
   const document = documentQuery.data;
-
-  // The persisted result is the source of truth when it exists.
-  // The mutation response is a fallback while the persisted query refreshes.
-  const persistedResult = processingResultQuery.data;
-  const latestMutationResult = processingMutation.data;
-
-  const extraction =
-    persistedResult?.extraction ?? latestMutationResult?.extraction ?? null;
-
-  const processingStatus =
-    persistedResult?.status ?? latestMutationResult?.status ?? "unknown";
-
-  const attempts = processingHistoryQuery.data?.attempts ?? [];
-
-  // History is returned newest first. A failed latest attempt must not be
-  // mistaken for the attempt that produced the last successful extraction.
-  const latestSuccessfulAttempt = attempts.find((attempt) => {
-    const status = attempt.status.toLowerCase();
-    return status === "completed" || status === "processed";
-  });
-
-  const attemptNumber =
-    latestMutationResult?.attempt_number ??
-    latestSuccessfulAttempt?.attempt_number;
-
-  const attemptId =
-    latestMutationResult?.attempt_id ?? latestSuccessfulAttempt?.attempt_id;
-  const reviewAttempt = latestSuccessfulAttempt;
-
-  const hasProcessingAttempts = attempts.length > 0;
 
   return (
     <section className="space-y-8">
@@ -389,7 +441,13 @@ export function DocumentDetailsPage() {
         </dl>
       </section>
 
-      {/* Processing controls and current extraction result. */}
+      {/* Original uploaded PDF, independent of processing attempts. */}
+      <DocumentPdfViewer
+        documentId={activeDocumentId}
+        contentType={document.content_type}
+      />
+
+      {/* Processing controls and selected-attempt extraction result. */}
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
@@ -459,84 +517,127 @@ export function DocumentDetailsPage() {
           </div>
         )}
 
-        {/* A saved result is available even after the user leaves and reopens the page. */}
-        {processingResultQuery.isPending && !latestMutationResult && (
-          <p role="status" className="mt-6 text-sm text-slate-500">
-            Checking for a saved extraction result...
-          </p>
-        )}
-
-        {processingResultQuery.isError && (
-          <div
-            role="alert"
-            className="mt-6 rounded-lg border border-red-200 bg-red-50 p-4"
-          >
-            <p className="text-sm text-red-700">
-              Unable to load the saved extraction:{" "}
-              {processingResultQuery.error.message}
-            </p>
-            <button
-              type="button"
-              onClick={() => void processingResultQuery.refetch()}
-              className="mt-2 text-sm font-medium text-red-700 underline"
-            >
-              Try again
-            </button>
-          </div>
-        )}
-
-        {extraction && (
+        {/* Display the explicitly selected attempt, never a different attempt. */}
+        {selectedAttempt && (
           <div className="mt-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-green-200 bg-green-50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 p-4">
               <div>
-                <p className="text-sm font-semibold text-green-800">
-                  Saved processing result
+                <p className="text-sm font-semibold text-slate-900">
+                  Selected processing attempt
                 </p>
-                {attemptNumber !== undefined && (
-                  <p className="mt-1 text-sm text-green-700">
-                    Attempt #{attemptNumber}
-                  </p>
-                )}
+                <p className="mt-1 text-sm text-slate-600">
+                  Attempt #{selectedAttempt.attempt_number}
+                </p>
               </div>
 
               <span
                 className={[
                   "rounded-full px-3 py-1 text-xs font-semibold",
-                  getStatusClasses(processingStatus),
+                  getStatusClasses(selectedAttempt.status),
                 ].join(" ")}
               >
-                {processingStatus}
+                {selectedAttempt.status}
               </span>
             </div>
 
-            <div>
-              <h4 className="text-sm font-semibold text-slate-900">
-                Extraction results
-              </h4>
-              <ExtractionResults extraction={extraction} />
-            </div>
+            <p className="break-all text-xs text-slate-500">
+              Attempt ID: {selectedAttempt.attempt_id}
+            </p>
 
-            {attemptId && (
-              <p className="break-all text-xs text-slate-500">
-                Attempt ID: {attemptId}
-              </p>
+            {selectedAttemptIsSuccessful ? (
+              <>
+                {originalAttemptExtractionQuery.isPending && (
+                  <p role="status" className="text-sm text-slate-500">
+                    Loading extraction for attempt #
+                    {selectedAttempt.attempt_number}...
+                  </p>
+                )}
+
+                {originalAttemptExtractionQuery.isError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-red-200 bg-red-50 p-4"
+                  >
+                    <p className="text-sm text-red-700">
+                      Unable to load the extraction snapshot for this attempt:{" "}
+                      {originalAttemptExtractionQuery.error.message}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void originalAttemptExtractionQuery.refetch()
+                      }
+                      className="mt-2 text-sm font-medium text-red-700 underline"
+                    >
+                      Try again
+                    </button>
+                  </div>
+                )}
+
+                {extraction !== null && (
+                  <div>
+                    <h4 className="text-sm font-semibold text-slate-900">
+                      Original extraction results
+                    </h4>
+                    <p className="mt-1 text-xs text-slate-500">
+                      These are the original values saved for this processing
+                      attempt.
+                    </p>
+                    <ExtractionResults extraction={extraction} />
+                  </div>
+                )}
+
+                {!originalAttemptExtractionQuery.isPending &&
+                  !originalAttemptExtractionQuery.isError &&
+                  extraction === null && (
+                    <p className="rounded-lg bg-slate-50 p-4 text-sm text-slate-500">
+                      No saved extraction snapshot was returned for this
+                      attempt.
+                    </p>
+                  )}
+              </>
+            ) : (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-4">
+                <p className="text-sm font-semibold text-red-800">
+                  This attempt did not produce a successful extraction.
+                </p>
+                {selectedAttempt.error_message && (
+                  <p className="mt-2 text-sm text-red-700">
+                    {selectedAttempt.error_message}
+                  </p>
+                )}
+                {selectedAttempt.error_code && (
+                  <p className="mt-2 text-xs text-red-600">
+                    Error code: {selectedAttempt.error_code}
+                  </p>
+                )}
+                <p className="mt-2 text-xs text-red-700">
+                  Select another attempt in the processing history to inspect
+                  its extraction.
+                </p>
+              </div>
             )}
           </div>
         )}
 
-        {!processingResultQuery.isPending &&
-          !processingResultQuery.isError &&
-          !extraction &&
-          hasProcessingAttempts && (
-            <p className="mt-6 rounded-lg bg-slate-50 p-4 text-sm text-slate-500">
-              Processing attempts are recorded, but there is no successful
-              extraction result available.
+        {!selectedAttempt &&
+          processingHistoryQuery.isPending && (
+            <p role="status" className="mt-6 text-sm text-slate-500">
+              Loading processing attempts...
             </p>
           )}
 
-        {!processingResultQuery.isPending &&
-          !processingResultQuery.isError &&
-          !extraction &&
+        {!selectedAttempt &&
+          !processingHistoryQuery.isPending &&
+          hasProcessingAttempts && (
+            <p className="mt-6 rounded-lg bg-slate-50 p-4 text-sm text-slate-500">
+              The selected attempt is not yet available in the refreshed
+              processing history.
+            </p>
+          )}
+
+        {!processingHistoryQuery.isPending &&
+          !processingHistoryQuery.isError &&
           !hasProcessingAttempts &&
           !processingMutation.isPending &&
           !processingMutation.isError && (
@@ -547,6 +648,7 @@ export function DocumentDetailsPage() {
           )}
       </section>
 
+      {/* Review is mounted only when its selected attempt has a saved snapshot. */}
       {reviewAttempt && (
         <InvoiceReviewWorkspace
           documentId={activeDocumentId}
@@ -560,7 +662,7 @@ export function DocumentDetailsPage() {
         <div>
           <h3 className="font-semibold text-slate-900">Processing history</h3>
           <p className="mt-1 text-sm text-slate-500">
-            All recorded processing attempts, including unsuccessful ones.
+            Select an attempt to inspect its extraction and review data.
           </p>
         </div>
 
@@ -595,53 +697,71 @@ export function DocumentDetailsPage() {
                 No processing attempts have been recorded.
               </p>
             ) : (
-              processingHistoryQuery.data.attempts.map((attempt) => (
-                <div
-                  key={attempt.attempt_id}
-                  className="rounded-lg border border-slate-200 p-4"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <p className="text-sm font-semibold text-slate-900">
-                      Attempt #{attempt.attempt_number}
+              processingHistoryQuery.data.attempts.map((attempt) => {
+                const isSelected =
+                  selectedAttempt?.attempt_id === attempt.attempt_id;
+
+                return (
+                  <button
+                    key={attempt.attempt_id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => setSelectedAttemptId(attempt.attempt_id)}
+                    className={[
+                      "block w-full rounded-lg border p-4 text-left transition",
+                      isSelected
+                        ? "border-slate-900 bg-slate-50 ring-1 ring-slate-900"
+                        : "border-slate-200 hover:border-slate-400 hover:bg-slate-50",
+                    ].join(" ")}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-sm font-semibold text-slate-900">
+                        Attempt #{attempt.attempt_number}
+                        {isSelected && (
+                          <span className="ml-2 text-xs font-medium text-slate-500">
+                            Selected
+                          </span>
+                        )}
+                      </p>
+
+                      <span
+                        className={[
+                          "rounded-full px-3 py-1 text-xs font-semibold",
+                          getStatusClasses(attempt.status),
+                        ].join(" ")}
+                      >
+                        {attempt.status}
+                      </span>
+                    </div>
+
+                    <p className="mt-2 text-xs text-slate-500">
+                      Started: {formatDate(attempt.started_at)}
                     </p>
 
-                    <span
-                      className={[
-                        "rounded-full px-3 py-1 text-xs font-semibold",
-                        getStatusClasses(attempt.status),
-                      ].join(" ")}
-                    >
-                      {attempt.status}
-                    </span>
-                  </div>
+                    {attempt.completed_at && (
+                      <p className="mt-1 text-xs text-slate-500">
+                        Completed: {formatDate(attempt.completed_at)}
+                      </p>
+                    )}
 
-                  <p className="mt-2 text-xs text-slate-500">
-                    Started: {formatDate(attempt.started_at)}
-                  </p>
+                    {attempt.error_code && (
+                      <p className="mt-2 text-xs font-medium text-red-700">
+                        Error code: {attempt.error_code}
+                      </p>
+                    )}
 
-                  {attempt.completed_at && (
-                    <p className="mt-1 text-xs text-slate-500">
-                      Completed: {formatDate(attempt.completed_at)}
+                    {attempt.error_message && (
+                      <p className="mt-2 text-sm text-red-700">
+                        {attempt.error_message}
+                      </p>
+                    )}
+
+                    <p className="mt-2 break-all font-mono text-xs text-slate-400">
+                      {attempt.attempt_id}
                     </p>
-                  )}
-
-                  {attempt.error_code && (
-                    <p className="mt-2 text-xs font-medium text-red-700">
-                      Error code: {attempt.error_code}
-                    </p>
-                  )}
-
-                  {attempt.error_message && (
-                    <p className="mt-2 text-sm text-red-700">
-                      {attempt.error_message}
-                    </p>
-                  )}
-
-                  <p className="mt-2 break-all font-mono text-xs text-slate-400">
-                    {attempt.attempt_id}
-                  </p>
-                </div>
-              ))
+                  </button>
+                );
+              })
             )}
           </div>
         )}
