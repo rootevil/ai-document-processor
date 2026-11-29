@@ -536,7 +536,9 @@ describe("Document details page", () => {
 
     expect(processingButton).toBeDisabled();
 
-    expect(screen.getByText("Document processing is underway.")).toBeInTheDocument();
+    expect(
+      screen.getByText("Document processing is underway."),
+    ).toBeInTheDocument();
 
     // Resolve the request so the test does not leave a pending mutation.
     resolveProcessing(processingFixture);
@@ -799,5 +801,256 @@ describe("Document details page", () => {
       within(invoiceNumberCard as HTMLElement).getByText("Effective value")
         .parentElement,
     ).toHaveTextContent("INV-2026-001");
+  });
+
+  it("keeps a failed correction editable, retries it, and reloads the saved decision", async () => {
+    mockedGetDocument.mockResolvedValue(documentFixture);
+
+    mockedGetProcessingHistory.mockResolvedValue({
+      document_id: "document-123",
+      original_filename: "invoice.pdf",
+      total_attempts: 1,
+      attempts: [
+        {
+          attempt_id: "attempt-001",
+          document_id: "document-123",
+          attempt_number: 1,
+          status: "completed",
+          error_code: null,
+          error_message: null,
+          started_at: "2026-11-27T10:00:00Z",
+          completed_at: "2026-11-27T10:00:04Z",
+        },
+      ],
+    });
+
+    mockedGetOriginalAttemptExtraction.mockResolvedValue(
+      makeOriginalAttemptExtraction(
+        "attempt-001",
+        reviewAttemptExtractionFixture,
+      ),
+    );
+
+    const correctedEvent = {
+      review_id: "review-correction-001",
+      attempt_id: "attempt-001",
+      review_sequence: 1,
+      field_name: "invoice_number" as const,
+      decision: "corrected" as const,
+      corrected_value: "INV-2026-001",
+      reviewer_id: null,
+      reviewed_at: "2026-11-28T10:05:00Z",
+    };
+
+    const originalInvoiceNumber = reviewAwareFixture.fields
+      .invoice_number as Record<string, unknown>;
+
+    const correctedReviewAwareFixture = {
+      ...reviewAwareFixture,
+      fields: {
+        ...reviewAwareFixture.fields,
+        invoice_number: {
+          ...originalInvoiceNumber,
+          effective_value: "INV-2026-001",
+          review_status: "corrected" as const,
+          latest_review: correctedEvent,
+        },
+      },
+    };
+
+    const correctedHistoryFixture = {
+      ...reviewHistoryFixture,
+      total_reviews: 1,
+      reviews: [correctedEvent],
+    };
+
+    // The first fetch returns the unreviewed extraction.
+    // Every subsequent fetch returns the saved correction.
+    mockedGetReviewAwareExtraction
+      .mockResolvedValueOnce(reviewAwareFixture)
+      .mockResolvedValue(correctedReviewAwareFixture);
+
+    mockedGetInvoiceFieldReviewHistory
+      .mockResolvedValueOnce(reviewHistoryFixture)
+      .mockResolvedValue(correctedHistoryFixture);
+
+    // Keep the first submission pending so we can inspect the UI
+    // before deliberately rejecting it.
+    let rejectFirstSubmission: (reason: Error) => void = () => {};
+
+    const firstSubmission = new Promise<
+      Awaited<ReturnType<typeof submitInvoiceFieldReview>>
+    >((_, reject) => {
+      rejectFirstSubmission = reject;
+    });
+
+    mockedSubmitInvoiceFieldReview
+      .mockReturnValueOnce(firstSubmission)
+      .mockResolvedValueOnce(correctedEvent);
+
+    const { unmount } = renderDetailsPage();
+
+    // Wait until the selected successful attempt is ready for review.
+    // Wait for the review data to load and the field controls to become available.
+    const correctInvoiceNumberButton = await screen.findByRole("button", {
+      name: "Correct Invoice number",
+    });
+
+    fireEvent.click(correctInvoiceNumberButton);
+
+    const inputName = "Corrected value for Invoice number";
+
+    fireEvent.change(screen.getByRole("textbox", { name: inputName }), {
+      target: { value: "INV-2026-001" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save correction" }));
+
+    // The pending mutation must disable review submission controls.
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Save correction" }),
+      ).toBeDisabled();
+    });
+
+    expect(
+      screen.getByRole("button", { name: "Approve Vendor" }),
+    ).toBeDisabled();
+
+    expect(mockedSubmitInvoiceFieldReview).toHaveBeenCalledTimes(1);
+
+    // Simulate a server error.
+    rejectFirstSubmission(new Error("Review service unavailable"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unable to save review: Review service unavailable",
+    );
+
+    // A failed submission must not discard the reviewer's draft.
+    expect(screen.getByRole("textbox", { name: inputName })).toHaveValue(
+      "INV-2026-001",
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Save correction" }),
+    ).toBeEnabled();
+
+    // Retry the same correction.
+    fireEvent.click(screen.getByRole("button", { name: "Save correction" }));
+
+    await waitFor(() => {
+      expect(mockedSubmitInvoiceFieldReview).toHaveBeenCalledTimes(2);
+    });
+
+    expect(mockedSubmitInvoiceFieldReview).toHaveBeenNthCalledWith(
+      1,
+      "document-123",
+      "attempt-001",
+      {
+        field_name: "invoice_number",
+        decision: "corrected",
+        corrected_value: "INV-2026-001",
+      },
+    );
+
+    expect(mockedSubmitInvoiceFieldReview).toHaveBeenNthCalledWith(
+      2,
+      "document-123",
+      "attempt-001",
+      {
+        field_name: "invoice_number",
+        decision: "corrected",
+        corrected_value: "INV-2026-001",
+      },
+    );
+
+    // Successful submission invalidates both review queries.
+    await waitFor(() => {
+      expect(mockedGetReviewAwareExtraction).toHaveBeenCalledTimes(2);
+      expect(mockedGetInvoiceFieldReviewHistory).toHaveBeenCalledTimes(2);
+    });
+
+    const invoiceNumberHeading = screen.getByRole("heading", {
+      name: "Invoice number",
+    });
+
+    const invoiceNumberCard = invoiceNumberHeading.closest("article");
+
+    expect(invoiceNumberCard).not.toBeNull();
+
+    const card = invoiceNumberCard as HTMLElement;
+
+    await waitFor(() => {
+      expect(within(card).getByText("corrected")).toBeInTheDocument();
+
+      expect(
+        within(card).getByText("Effective value").parentElement,
+      ).toHaveTextContent("INV-2026-001");
+    });
+
+    // The machine-generated extraction must remain unchanged.
+    expect(
+      within(card).getByText("Original extracted value").parentElement,
+    ).toHaveTextContent("INV-OLD");
+
+    // Match the complete history entry because the decision is wrapped
+    // in <strong> while the field name and corrected value are sibling text.
+    const savedReviewEntry = await screen.findByText((_, element) => {
+      return (
+        element?.tagName === "LI" &&
+        element.textContent
+          ?.replace(/\\s+/g, " ")
+          .includes("corrected · invoice_number → INV-2026-001") === true
+      );
+    });
+
+    expect(savedReviewEntry).toBeInTheDocument();
+
+    expect(screen.queryByText(/Unable to save review/)).not.toBeInTheDocument();
+
+    // Simulate leaving the page and opening it again.
+    // A fresh QueryClient ensures the displayed result is retrieved
+    // from the API mocks rather than an old in-memory query cache.
+    unmount();
+
+    renderDetailsPage();
+
+    await screen.findByRole("heading", {
+      name: "Invoice field review",
+    });
+
+    // Verify the saved review history is still present after remounting
+    // the page with a fresh QueryClient.
+    expect(
+      await screen.findByText((_, element) => {
+        return (
+          element?.tagName === "LI" &&
+          element.textContent
+            ?.replace(/\\s+/g, " ")
+            .includes("corrected · invoice_number → INV-2026-001") === true
+        );
+      }),
+    ).toBeInTheDocument();
+
+    const reloadedCard = screen
+      .getByRole("heading", { name: "Invoice number" })
+      .closest("article");
+
+    expect(reloadedCard).not.toBeNull();
+
+    const reloadedInvoiceCard = reloadedCard as HTMLElement;
+
+    expect(
+      within(reloadedInvoiceCard).getByText("Original extracted value")
+        .parentElement,
+    ).toHaveTextContent("INV-OLD");
+
+    expect(
+      within(reloadedInvoiceCard).getByText("Effective value").parentElement,
+    ).toHaveTextContent("INV-2026-001");
+
+    expect(
+      within(reloadedInvoiceCard).getByText("corrected"),
+    ).toBeInTheDocument();
   });
 });

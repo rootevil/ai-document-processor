@@ -32,9 +32,16 @@ vi.mock("react-pdf", async () => {
       onLoadSuccess?: (result: { numPages: number }) => void;
       children: ReactNode;
     }) => {
+      const loadedFile = React.useRef<string | null>(null);
+
       React.useEffect(() => {
-        onLoadSuccess?.({ numPages: 2 });
-      }, [file]);
+        // The parent callback can change identity on rerenders. Only simulate
+        // one PDF load per file so the mock does not trigger repeated updates.
+        if (loadedFile.current !== file) {
+          loadedFile.current = file;
+          onLoadSuccess?.({ numPages: 2 });
+        }
+      }, [file, onLoadSuccess]);
 
       return React.createElement(
         "div",
@@ -93,7 +100,8 @@ describe("DocumentPdfViewer", () => {
       expect.any(AbortSignal),
     );
 
-    expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+    // PDF rendering and page-count discovery are asynchronous.
+    expect(await screen.findByText("Page 1 of 2")).toBeInTheDocument();
   });
 
   it("navigates between PDF pages", async () => {
@@ -137,7 +145,7 @@ describe("DocumentPdfViewer", () => {
     );
 
     expect(await screen.findByTestId("pdf-page-2")).toBeInTheDocument();
-    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    expect(await screen.findByText("Page 2 of 2")).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: "Previous page" }),

@@ -1,5 +1,5 @@
 
-import { useEffect, useState } from "react";
+import { useState, useMemo } from "react";
 import { ArrowLeft, FileText, LoaderCircle, Play } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 
@@ -215,57 +215,57 @@ export function DocumentDetailsPage() {
     null,
   );
 
-  // The PDF page is shared by the viewer and the attempt-specific review
-  // workspace. Evidence navigation therefore updates one source of truth.
-  const [selectedPdfPage, setSelectedPdfPage] = useState(1);
-  const [pdfPageCount, setPdfPageCount] = useState<number | null>(null);
+  // Keep PDF navigation associated with its document. When the route changes,
+  // derive the initial page and unknown page count without an effect-driven reset.
+  const [pdfNavigation, setPdfNavigation] = useState<{
+    documentId: string;
+    pageNumber: number;
+    pageCount: number | null;
+  }>(() => ({
+    documentId: activeDocumentId,
+    pageNumber: 1,
+    pageCount: null,
+  }));
 
-  useEffect(() => {
-    setSelectedPdfPage(1);
-    setPdfPageCount(null);
-  }, [activeDocumentId]);
+  const currentPdfNavigation =
+    pdfNavigation.documentId === activeDocumentId
+      ? pdfNavigation
+      : {
+          documentId: activeDocumentId,
+          pageNumber: 1,
+          pageCount: null,
+        };
 
-  const attempts = processingHistoryQuery.data?.attempts ?? [];
+  const selectedPdfPage = currentPdfNavigation.pageNumber;
+  const pdfPageCount = currentPdfNavigation.pageCount;
 
-  // A newly completed processing request should become the selected attempt.
-  useEffect(() => {
-    const newAttemptId = processingMutation.data?.attempt_id;
+  // Memoise the fallback array so its identity remains stable between renders.
+  const attempts = useMemo(
+    () => processingHistoryQuery.data?.attempts ?? [],
+    [processingHistoryQuery.data?.attempts],
+  );
 
-    if (newAttemptId) {
-      setSelectedAttemptId(newAttemptId);
-    }
-  }, [processingMutation.data?.attempt_id]);
+  // A selection is valid while it exists in history or is the attempt returned
+  // by the latest successful processing mutation. Otherwise, use the newest
+  // history entry as the default without synchronously changing state.
+  const mutationAttemptId = processingMutation.data?.attempt_id;
 
-  // If the selected attempt disappears from the refreshed history, reset the
-  // selection. Do not reset while a newly created attempt is still being added
-  // to the history response.
-  useEffect(() => {
-    if (!selectedAttemptId) {
-      return;
-    }
-
-    const selectedAttemptExists = attempts.some(
+  const selectedAttemptIsAvailable =
+    selectedAttemptId !== null &&
+    (attempts.some(
       (attempt) => attempt.attempt_id === selectedAttemptId,
-    );
+    ) || mutationAttemptId === selectedAttemptId);
 
-    const isNewMutationAttempt =
-      processingMutation.data?.attempt_id === selectedAttemptId;
-
-    if (
-      attempts.length > 0 &&
-      !selectedAttemptExists &&
-      !isNewMutationAttempt
-    ) {
-      setSelectedAttemptId(null);
-    }
-  }, [attempts, selectedAttemptId, processingMutation.data?.attempt_id]);
+  const effectiveSelectedAttemptId = selectedAttemptIsAvailable
+    ? selectedAttemptId
+    : null;
 
   // The backend returns history newest first. With no explicit selection,
   // the first attempt is the default. An explicit selection is never silently
   // replaced by another successful attempt.
-  const selectedAttempt = selectedAttemptId
+  const selectedAttempt = effectiveSelectedAttemptId
     ? (attempts.find(
-        (attempt) => attempt.attempt_id === selectedAttemptId,
+        (attempt) => attempt.attempt_id === effectiveSelectedAttemptId,
       ) ?? null)
     : (attempts[0] ?? null);
 
@@ -314,7 +314,11 @@ export function DocumentDetailsPage() {
       return;
     }
 
-    setSelectedPdfPage(page);
+    setPdfNavigation({
+      documentId: activeDocumentId,
+      pageNumber: page,
+      pageCount: pdfPageCount,
+    });
   }
 
   if (!documentId) {
@@ -481,7 +485,16 @@ export function DocumentDetailsPage() {
         contentType={document.content_type}
         pageNumber={selectedPdfPage}
         onPageChange={handleNavigateToPage}
-        onPageCountChange={setPdfPageCount}
+        onPageCountChange={(pageCount) => {
+          setPdfNavigation((current) => ({
+            documentId: activeDocumentId,
+            pageNumber:
+              current.documentId === activeDocumentId
+                ? current.pageNumber
+                : 1,
+            pageCount,
+          }));
+        }}
       />
 
       {/* Processing controls and selected-attempt extraction result. */}
@@ -499,7 +512,14 @@ export function DocumentDetailsPage() {
           <button
             type="button"
             disabled={processingMutation.isPending}
-            onClick={() => processingMutation.mutate()}
+            onClick={() =>
+              processingMutation.mutate(undefined, {
+                // Select the exact attempt returned by this processing request.
+                onSuccess: (result) => {
+                  setSelectedAttemptId(result.attempt_id);
+                },
+              })
+            }
             className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {processingMutation.isPending ? (

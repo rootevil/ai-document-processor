@@ -24,15 +24,24 @@ interface DocumentPdfViewerProps {
   onPageCountChange?: (pageCount: number | null) => void;
 }
 
-export function DocumentPdfViewer({
+// Remount the viewer when the document changes. Its local page,
+// page-count, download, and rendering state then starts cleanly.
+export function DocumentPdfViewer(props: DocumentPdfViewerProps) {
+  return <DocumentPdfViewerInstance key={props.documentId} {...props} />;
+}
+
+function DocumentPdfViewerInstance({
   documentId,
   contentType,
   pageNumber,
   onPageChange,
   onPageCountChange,
 }: DocumentPdfViewerProps) {
+  const isPdf =
+    contentType.split(";")[0].trim().toLowerCase() === "application/pdf";
+
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
-  const [isDownloading, setIsDownloading] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(isPdf);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
 
@@ -46,8 +55,15 @@ export function DocumentPdfViewer({
   const [numPages, setNumPages] = useState<number | null>(null);
   const [retryKey, setRetryKey] = useState(0);
 
-  const isPdf =
-    contentType.split(";")[0].trim().toLowerCase() === "application/pdf";
+  function retryPreview() {
+    setPdfUrl(null);
+    setIsDownloading(true);
+    setDownloadError(null);
+    setRenderError(null);
+    setNumPages(null);
+    onPageCountChange?.(null);
+    setRetryKey((value) => value + 1);
+  }
 
   function navigateToPage(requestedPage: number) {
     if (!Number.isSafeInteger(requestedPage) || requestedPage < 1) {
@@ -67,27 +83,15 @@ export function DocumentPdfViewer({
   }
 
   useEffect(() => {
-    // A new document always starts at page one.
-    setInternalPageNumber(1);
-    setNumPages(null);
-    onPageCountChange?.(null);
-    onPageChange?.(1);
-
+    // Non-PDF documents are handled by the render branch below.
+    // The component is keyed by document ID, so document changes start
+    // with fresh local state without synchronously resetting state here.
     if (!documentId || !isPdf) {
-      setPdfUrl(null);
-      setIsDownloading(false);
-      setDownloadError(null);
-      setRenderError(null);
       return;
     }
 
     const controller = new AbortController();
     let createdUrl: string | null = null;
-
-    setPdfUrl(null);
-    setIsDownloading(true);
-    setDownloadError(null);
-    setRenderError(null);
 
     async function loadPdf() {
       try {
@@ -191,7 +195,7 @@ export function DocumentPdfViewer({
 
           <button
             type="button"
-            onClick={() => setRetryKey((value) => value + 1)}
+            onClick={retryPreview}
             className="mt-3 rounded-md border border-red-300 bg-white px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-100"
           >
             Retry preview
@@ -210,7 +214,7 @@ export function DocumentPdfViewer({
 
           <button
             type="button"
-            onClick={() => setRetryKey((value) => value + 1)}
+            onClick={retryPreview}
             className="mt-3 rounded-md border border-red-300 bg-white px-3 py-2 text-sm font-medium text-red-700 hover:bg-red-100"
           >
             Reload PDF
