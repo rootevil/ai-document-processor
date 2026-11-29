@@ -1,28 +1,15 @@
 
-from io import BytesIO
 from pathlib import PurePosixPath
-from zipfile import BadZipFile, ZipFile
 
 from fastapi import HTTPException, UploadFile
 
 
 ALLOWED_EXTENSIONS = {
     ".pdf",
-    ".xlsx",
-    ".csv",
 }
 
 ALLOWED_CONTENT_TYPES = {
     ".pdf": {"application/pdf"},
-    ".xlsx": {
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "application/zip",
-    },
-    ".csv": {
-        "text/csv",
-        "application/csv",
-        "application/vnd.ms-excel",
-    },
 }
 
 
@@ -53,7 +40,7 @@ async def validate_document(
     if extension not in ALLOWED_EXTENSIONS:
         raise HTTPException(
             status_code=415,
-            detail="Unsupported file format. Allowed formats: PDF, XLSX, CSV.",
+            detail="Unsupported file format. Only PDF invoices are supported.",
         )
 
     if file.content_type not in ALLOWED_CONTENT_TYPES[extension]:
@@ -85,37 +72,3 @@ async def validate_document(
                 detail="Invalid PDF file signature.",
             )
 
-    elif extension == ".xlsx":
-        try:
-            with ZipFile(BytesIO(content)) as archive:
-                required_files = {
-                    "[Content_Types].xml",
-                    "xl/workbook.xml",
-                }
-
-                if not required_files.issubset(archive.namelist()):
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Invalid XLSX file structure.",
-                    )
-
-        except BadZipFile:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid XLSX archive.",
-            )
-
-    elif extension == ".csv":
-        try:
-            decoded_content = content.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise HTTPException(
-                status_code=400,
-                detail="CSV file must use UTF-8 encoding.",
-            )
-
-        if "\x00" in decoded_content:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid CSV content.",
-            )

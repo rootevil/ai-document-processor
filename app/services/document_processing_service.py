@@ -29,9 +29,12 @@ def process_and_save_document(
     previously successful extraction results.
     """
 
-    # STEP 1:
-    # Create a new processing attempt.
     attempt = start_processing_attempt(document_id)
+    return process_started_attempt(document_id, file_path, attempt)
+
+
+def process_started_attempt(document_id: str, file_path: Path, attempt: dict) -> dict:
+    """Run extraction for an attempt already persisted as processing."""
 
     attempt_id = attempt["attempt_id"]
     started_at = attempt["started_at"]

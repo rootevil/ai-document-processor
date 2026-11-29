@@ -1,0 +1,15 @@
+{
+  "document_type": "invoice",
+  "fields": {
+    "invoice_number": "INV-1001",
+    "invoice_date": "2026-11-24",
+    "due_date": null,
+    "vendor_name": null,
+    "customer_name": null,
+    "subtotal": "1000",
+    "tax_amount": null,
+    "total_amount": "1150",
+    "currency": null
+  },
+  "notes": "Synthetic smoke-test fixture only. Values are visibly labeled in the generated PDF; it is not a real-world accuracy evaluation."
+}

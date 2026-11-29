@@ -1,10 +1,11 @@
 
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from app.services.document_processing_service import (
     process_and_save_document,
+    process_started_attempt,
 )
 from app.core.config import settings
 from app.schemas.document import DocumentRecord

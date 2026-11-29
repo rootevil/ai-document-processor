@@ -9,8 +9,6 @@ export const MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024
 
 export const ALLOWED_UPLOAD_EXTENSIONS = [
   '.pdf',
-  '.xlsx',
-  '.csv',
 ] as const
 
 /**
@@ -32,7 +30,7 @@ export function validateUploadFile(file: File): string | null {
       extension as (typeof ALLOWED_UPLOAD_EXTENSIONS)[number],
     )
   ) {
-    return 'Unsupported file type. Please select a PDF, XLSX, or CSV file.'
+    return 'Unsupported file type. Please select a PDF invoice.'
   }
 
   if (file.size === 0) {

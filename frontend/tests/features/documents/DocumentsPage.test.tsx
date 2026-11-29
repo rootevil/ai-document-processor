@@ -168,8 +168,8 @@ describe('Documents workspace', () => {
 
     const file = new File(
       ['unsupported contents'],
-      'invoice.docx',
-      { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' },
+      'invoice.xlsx',
+      { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' },
     )
 
     await user.upload(

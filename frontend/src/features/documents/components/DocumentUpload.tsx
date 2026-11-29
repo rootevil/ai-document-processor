@@ -93,7 +93,7 @@ export function DocumentUpload({
         </h3>
 
         <p className="mt-1 text-sm text-slate-500">
-          Add invoices and other supported business documents.
+          Upload a text-based PDF invoice to extract and review its fields.
         </p>
       </div>
 
@@ -125,7 +125,7 @@ export function DocumentUpload({
         <p className="mt-4 text-sm font-medium text-slate-800">
           {isUploading
             ? 'Uploading your document...'
-            : 'Drag and drop your document here'}
+            : 'Drag and drop your PDF invoice here'}
         </p>
 
         <p className="mt-1 text-sm text-slate-500">
@@ -137,7 +137,7 @@ export function DocumentUpload({
           id="document-upload"
           aria-label="Choose a document"
           type="file"
-          accept=".pdf,.xlsx,.csv"
+          accept=".pdf,application/pdf"
           disabled={isUploading}
           onChange={handleInputChange}
           className="sr-only"
@@ -157,7 +157,7 @@ export function DocumentUpload({
         </button>
 
         <p className="mt-4 text-xs text-slate-500">
-          PDF, XLSX or CSV · Maximum file size: 10 MB
+          PDF only · Maximum file size: 10 MB · Scanned PDFs are not supported in this MVP
         </p>
       </div>
 

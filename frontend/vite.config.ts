@@ -6,11 +6,6 @@ import { defineConfig } from 'vitest/config'
 // Vite configuration for the React frontend.
 // Vitest shares this configuration for API integration tests.
 export default defineConfig({
-  devtools: {
-    // Enable DevTools only during development.
-    apply: 'serve',
-  },
-
   plugins: [
     react(),
     tailwindcss(),

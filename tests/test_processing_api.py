@@ -6,7 +6,6 @@ from app.main import app
 from app.services.processing_repository import start_processing_attempt
 from app.services.processing_repository import update_document_status
 from tests.create_sample_pdf import create_sample_pdf
-from tests.create_sample_excel import create_sample_excel
 
 
 # Create a test client that allows us to send HTTP requests
@@ -85,7 +84,7 @@ def test_process_uploaded_pdf(tmp_path, monkeypatch):
     assert "INV-1001" in first_page["content"]["text"]
 
 
-def test_process_uploaded_excel(tmp_path, monkeypatch):
+def test_excel_upload_is_rejected_by_pdf_only_mvp(tmp_path, monkeypatch):
 
     upload_dir = tmp_path / "uploads"
 
@@ -101,64 +100,22 @@ def test_process_uploaded_excel(tmp_path, monkeypatch):
 
     initialize_database()
 
-    # Generate a real Excel workbook.
-    excel_path = tmp_path / "sample_invoice.xlsx"
-
-    create_sample_excel(excel_path)
-
-    excel_content = excel_path.read_bytes()
-
     upload_response = client.post(
         "/api/v1/documents/upload",
         files={
             "file": (
                 "sample_invoice.xlsx",
-                excel_content,
+                b"not relevant because extension is rejected",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
         },
     )
 
-    assert upload_response.status_code == 200
-
-    document_id = upload_response.json()["id"]
-
-    # Request Excel extraction through the same API endpoint.
-    process_response = client.post(
-        f"/api/v1/documents/{document_id}/process"
+    assert upload_response.status_code == 415
+    assert upload_response.json()["detail"] == (
+        "Unsupported file format. Only PDF invoices are supported."
     )
 
-    assert process_response.status_code == 200
-
-    result = process_response.json()
-
-    extraction = result["extraction"]
-
-    # Confirm that the unified processor identified Excel.
-    assert extraction["file_type"] == "xlsx"
-
-    # Confirm that both worksheets were extracted.
-    assert len(extraction["sections"]) == 2
-
-    first_sheet = extraction["sections"][0]
-
-    assert first_sheet["section_name"] == "Invoice"
-
-    # Confirm that the invoice number is present in the
-    # extracted worksheet content.
-    extracted_cells = [
-        cell
-        for row in first_sheet["content"]["rows"]
-        for cell in row["cells"]
-    ]
-
-    invoice_number = next(
-        cell
-        for cell in extracted_cells
-        if cell["cell_reference"] == "B2"
-    )
-
-    assert invoice_number["value"] == "INV-1001"
 
 
 def test_process_nonexistent_document(tmp_path, monkeypatch):
